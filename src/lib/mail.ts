@@ -1,17 +1,20 @@
-import nodemailer from "nodemailer";
-
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    type: "OAuth2",
-    user: process.env.GMAIL_USER,
-    clientId: process.env.GMAIL_CLIENT_ID,
-    clientSecret: process.env.GMAIL_CLIENT_SECRET,
-    refreshToken: process.env.GMAIL_REFRESH_TOKEN,
-  },
-});
-
 export const ADMIN_EMAIL = process.env.ADMIN_EMAIL || process.env.GMAIL_USER || "blvck6196@gmail.com";
+
+async function getAccessToken(): Promise<string> {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: process.env.GMAIL_CLIENT_ID!,
+      client_secret: process.env.GMAIL_CLIENT_SECRET!,
+      refresh_token: process.env.GMAIL_REFRESH_TOKEN!,
+      grant_type: "refresh_token",
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`Token refresh failed: ${data.error_description || data.error}`);
+  return data.access_token;
+}
 
 export async function sendEmail({
   to,
@@ -22,17 +25,41 @@ export async function sendEmail({
   subject: string;
   html: string;
 }) {
-  if (!process.env.GMAIL_USER || !process.env.GMAIL_REFRESH_TOKEN) {
+  if (!process.env.GMAIL_REFRESH_TOKEN) {
     console.warn("Gmail API not configured. Email not sent to", to);
     return;
   }
 
-  await transporter.sendMail({
-    from: `"BLVCK CORE" <${process.env.GMAIL_USER}>`,
-    to,
-    subject,
+  const accessToken = await getAccessToken();
+
+  const rawEmail = [
+    `From: "BLVCK CORE" <${process.env.GMAIL_USER}>`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    "MIME-Version: 1.0",
+    "Content-Type: text/html; charset=UTF-8",
+    "",
     html,
-  });
+  ].join("\r\n");
+
+  const res = await fetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        raw: Buffer.from(rawEmail, "utf-8").toString("base64url"),
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Gmail API error: ${err}`);
+  }
 }
 
 function orderItemsTable(
